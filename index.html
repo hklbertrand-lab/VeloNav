@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>VeloNav</title>
+<meta name="theme-color" content="#0a7d4f">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--bg:#f6f6f2;--card:#fff;--ink:#16181a;--muted:#62676d;--line:#dfe1dc;--accent:#0a7d4f;--accent-ink:#fff;--warn:#b3261e;--route:#0a7d4f}
+@media (prefers-color-scheme:dark){:root{--bg:#121416;--card:#1c1f22;--ink:#eceeea;--muted:#9aa09a;--line:#30353a;--accent:#2fbf7f;--accent-ink:#06210f;--warn:#ff8a80;--route:#2fbf7f}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+#map{position:fixed;inset:0;z-index:0}
+#panel{position:fixed;left:0;right:0;bottom:0;z-index:500;background:var(--card);border-radius:16px 16px 0 0;box-shadow:0 -4px 20px #0003;
+  padding:10px 16px calc(14px + env(safe-area-inset-bottom));max-height:62vh;overflow:auto;max-width:560px;margin:0 auto}
+#grip{width:40px;height:5px;border-radius:3px;background:var(--line);margin:0 auto 8px;cursor:pointer}
+#panel.min .body{display:none}
+.row{display:flex;gap:8px;align-items:center;margin:6px 0;position:relative}
+.dot{flex:0 0 14px;height:14px;border-radius:50%;border:3px solid var(--accent)}
+.dot.end{background:var(--accent)} .dot.via{border-color:var(--muted);transform:scale(.8)}
+.row input{flex:1;min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font-size:16px}
+.row input.active{outline:2px solid var(--accent)}
+.ib{flex:0 0 40px;height:40px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);font-size:18px;cursor:pointer}
+.sugg{position:absolute;left:22px;right:48px;top:44px;background:var(--card);border:1px solid var(--line);border-radius:10px;z-index:10;box-shadow:0 6px 20px #0003;overflow:hidden}
+.sugg div{padding:10px 12px;border-bottom:1px solid var(--line);cursor:pointer;font-size:14px}
+.sugg div:last-child{border-bottom:0} .sugg div:hover{background:var(--bg)}
+.opts{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.opts select,.chip,.btn2{padding:8px 12px;border:1px solid var(--line);border-radius:20px;background:var(--card);color:var(--ink);font-size:14px;cursor:pointer}
+.chip.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+#favs{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}
+#favs .chip{padding:5px 10px;font-size:13px}
+#stats{display:flex;gap:16px;margin:8px 0;font-size:15px;min-height:22px}
+#stats b{font-size:20px}
+#send{width:100%;padding:15px;border:0;border-radius:12px;background:var(--accent);color:var(--accent-ink);font-size:17px;font-weight:600;cursor:pointer;margin-top:6px}
+#send:disabled{opacity:.45}
+.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin-top:8px;display:none}
+.bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
+#msg{font-size:14px;color:var(--muted);margin-top:6px;min-height:20px}
+#msg.err{color:var(--warn)}
+.files{display:flex;gap:8px;margin-top:8px}
+.files .btn2{flex:1;text-align:center}
+#hint{position:fixed;top:calc(10px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:500;background:var(--card);color:var(--ink);
+  padding:8px 14px;border-radius:20px;box-shadow:0 2px 10px #0003;font-size:14px;max-width:calc(100% - 32px);text-align:center}
+.leaflet-container{background:var(--bg)}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="hint">Touche la carte ou cherche une adresse</div>
+
+<div id="panel">
+  <div id="grip" title="Réduire / agrandir"></div>
+  <div class="body">
+    <div id="points"></div>
+    <div class="opts">
+      <button class="btn2" id="addVia">+ Étape</button>
+      <button class="chip" id="loop">↻ Boucle</button>
+      <select id="profile" aria-label="Type de vélo">
+        <option value="trekking">Vélo tout chemin</option>
+        <option value="fastbike">Vélo de route</option>
+        <option value="safety">Pistes / calme</option>
+        <option value="mtb">VTT</option>
+      </select>
+      <button class="btn2" id="addFav" title="Ajouter le point actif aux favoris">★ Favori</button>
+    </div>
+    <div id="favs"></div>
+    <div id="stats"></div>
+    <button id="send" disabled>Envoyer au vélo</button>
+    <div class="bar" id="bar"><i></i></div>
+    <div id="msg"></div>
+    <div class="files">
+      <label class="btn2">Ouvrir un GPX<input type="file" id="gpxIn" accept=".gpx,application/gpx+xml,application/xml,text/xml" hidden></label>
+      <button class="btn2" id="gpxOut">Enregistrer le GPX</button>
+      <button class="btn2" id="clear">Effacer</button>
+    </div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+"use strict";
+// ---------------- constants ----------------
+const SVC = "7a1e0001-5f3b-4a8e-9c6d-1b2c3d4e5f60";
+const RX  = "7a1e0002-5f3b-4a8e-9c6d-1b2c3d4e5f60";
+const ST  = "7a1e0003-5f3b-4a8e-9c6d-1b2c3d4e5f60";
+const MAX_POINTS = 1900;               // device holds 2000
+const $ = s => document.querySelector(s);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+
+// ---------------- state ----------------
+// points: [{lat,lon,label}|null] ; index 0 = start, last = end (unless loop)
+let pts = [null, null];
+let active = 0;
+let loop = false;
+let track = [];         // [[lat,lon],...] current route
+let trackName = "";
+let routeLayer = null, markers = [];
+let routeReq = 0;
+
+// ---------------- map ----------------
+const last = store.get("vn_view", { c: [46.6, 2.4], z: 6 });
+const map = L.map("map", { zoomControl: false }).setView(last.c, last.z);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · itinéraires <a href="https://brouter.de">BRouter</a>'
+}).addTo(map);
+map.on("moveend", () => store.set("vn_view", { c: [map.getCenter().lat, map.getCenter().lng], z: map.getZoom() }));
+map.on("click", e => setPoint(active, e.latlng.lat, e.latlng.lng, null, true));
+
+function pinIcon(kind, n) {
+  const color = kind === "via" ? "#62676d" : "#0a7d4f";
+  const fill = kind === "end" ? color : "#fff";
+  const txt = kind === "via" ? n : kind === "start" ? "D" : "A";
+  const tcol = kind === "end" || kind === "via" ? "#fff" : color;
+  const html = `<svg width="30" height="40" viewBox="0 0 30 40"><path d="M15 39C15 39 2 22 2 14a13 13 0 0 1 26 0c0 8-13 25-13 25z" fill="${kind==="via"?color:fill}" stroke="${color}" stroke-width="3"/><text x="15" y="19" text-anchor="middle" font-size="12" font-weight="700" font-family="system-ui" fill="${tcol}">${txt}</text></svg>`;
+  return L.divIcon({ html, className: "", iconSize: [30, 40], iconAnchor: [15, 39] });
+}
+
+// ---------------- point list UI ----------------
+function kindOf(i) { return i === 0 ? "start" : (i === pts.length - 1 && !loop) ? "end" : "via"; }
+
+function renderPoints() {
+  const box = $("#points");
+  box.innerHTML = "";
+  pts.forEach((p, i) => {
+    const k = kindOf(i);
+    const row = document.createElement("div");
+    row.className = "row";
+    const ph = k === "start" ? "Départ" : k === "end" ? "Arrivée" : `Étape ${i}`;
+    row.innerHTML = `<span class="dot ${k === "end" ? "end" : k === "via" ? "via" : ""}"></span>
+      <input type="search" enterkeyhint="search" placeholder="${ph}" autocomplete="off">
+      ${k === "start" ? '<button class="ib" title="Ma position" aria-label="Ma position">◎</button>'
+        : k === "via" ? '<button class="ib" title="Retirer" aria-label="Retirer l\'étape">✕</button>'
+        : '<button class="ib" title="Inverser" aria-label="Inverser départ et arrivée">⇅</button>'}`;
+    const inp = row.querySelector("input");
+    inp.value = p ? (p.label || fmtLL(p)) : "";
+    if (i === active) inp.classList.add("active");
+    inp.addEventListener("focus", () => { active = i; markActive(); });
+    inp.addEventListener("input", () => suggest(i, inp, row));
+    inp.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); suggest(i, inp, row, true); } });
+    row.querySelector(".ib").addEventListener("click", () => {
+      if (k === "start") locateMe(i);
+      else if (k === "via") { pts.splice(i, 1); if (active >= pts.length) active = pts.length - 1; changed(); }
+      else { pts.reverse(); changed(); }
+    });
+    box.appendChild(row);
+  });
+  $("#loop").classList.toggle("on", loop);
+}
+
+function markActive() {
+  document.querySelectorAll("#points input").forEach((el, i) => el.classList.toggle("active", i === active));
+  const k = kindOf(active);
+  hint(`Touche la carte pour placer ${k === "start" ? "le départ" : k === "end" ? "l'arrivée" : "l'étape " + active}`);
+}
+
+function hint(t) { $("#hint").textContent = t; }
+function fmtLL(p) { return `${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`; }
+
+function setPoint(i, lat, lon, label, advance) {
+  pts[i] = { lat, lon, label: label || null };
+  if (!label) reverseLabel(i);
+  if (advance) {
+    const next = pts.findIndex(p => !p);
+    active = next >= 0 ? next : active;
+  }
+  changed();
+}
+
+function changed() {
+  renderPoints();
+  drawMarkers();
+  markActive();
+  computeRoute();
+}
+
+function drawMarkers() {
+  markers.forEach(m => m.remove());
+  markers = [];
+  pts.forEach((p, i) => {
+    if (!p) return;
+    const m = L.marker([p.lat, p.lon], { draggable: true, icon: pinIcon(kindOf(i), i) }).addTo(map);
+    m.on("dragend", () => { const ll = m.getLatLng(); setPoint(i, ll.lat, ll.lng, null, false); });
+    m.on("click", () => { active = i; markActive(); });
+    markers.push(m);
+  });
+}
+
+// ---------------- geocoding (Nominatim, max 1 req/s) ----------------
+let geoTimer = null, geoLast = 0;
+function suggest(i, inp, row, now) {
+  clearTimeout(geoTimer);
+  const q = inp.value.trim();
+  row.querySelector(".sugg")?.remove();
+  if (q.length < 3) return;
+  const wait = now ? 0 : Math.max(800, 1100 - (Date.now() - geoLast));
+  geoTimer = setTimeout(async () => {
+    geoLast = Date.now();
+    const c = map.getCenter();
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&accept-language=fr&q=${encodeURIComponent(q)}` +
+      `&viewbox=${c.lng - 2},${c.lat + 2},${c.lng + 2},${c.lat - 2}`;
+    try {
+      const res = await (await fetch(url)).json();
+      row.querySelector(".sugg")?.remove();
+      if (!res.length) return;
+      const box = document.createElement("div");
+      box.className = "sugg";
+      res.forEach(r => {
+        const d = document.createElement("div");
+        d.textContent = r.display_name;
+        d.addEventListener("click", () => {
+          box.remove();
+          const short = r.display_name.split(",").slice(0, 2).join(",");
+          setPoint(i, +r.lat, +r.lon, short, true);
+          map.setView([+r.lat, +r.lon], Math.max(map.getZoom(), 14));
+        });
+        box.appendChild(d);
+      });
+      row.appendChild(box);
+    } catch { msg("Recherche d'adresse indisponible (pas de réseau ?)", true); }
+  }, wait);
+}
+
+async function reverseLabel(i) {
+  const p = pts[i];
+  if (!p) return;
+  try {
+    await new Promise(r => setTimeout(r, Math.max(0, 1100 - (Date.now() - geoLast))));
+    geoLast = Date.now();
+    const r = await (await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&accept-language=fr&lat=${p.lat}&lon=${p.lon}`)).json();
+    if (pts[i] === p && r.display_name) {
+      p.label = r.display_name.split(",").slice(0, 2).join(",");
+      const inp = document.querySelectorAll("#points input")[i];
+      if (inp && document.activeElement !== inp) inp.value = p.label;
+    }
+  } catch {}
+}
+
+function locateMe(i) {
+  if (!navigator.geolocation) return msg("Géolocalisation indisponible", true);
+  hint("Recherche de ta position…");
+  navigator.geolocation.getCurrentPosition(
+    pos => { setPoint(i, pos.coords.latitude, pos.coords.longitude, "Ma position", true); map.setView([pos.coords.latitude, pos.coords.longitude], 15); },
+    () => msg("Position refusée ou introuvable", true),
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+}
+
+// ---------------- routing (BRouter) ----------------
+async function computeRoute() {
+  const set = pts.filter(Boolean);
+  const via = loop ? [...set, set[0]] : set;
+  if (via.length < 2 || (!loop && pts.some(p => !p))) {
+    if (!pts.some(Boolean)) { clearTrack(); }
+    return;
+  }
+  const id = ++routeReq;
+  const lonlats = via.map(p => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join("|");
+  msg("Calcul de l'itinéraire…");
+  try {
+    const url = `https://brouter.de/brouter?lonlats=${encodeURIComponent(lonlats)}&profile=${$("#profile").value}&alternativeidx=0&format=geojson`;
+    const r = await fetch(url);
+    const text = await r.text();
+    if (id !== routeReq) return;
+    if (!r.ok || text[0] !== "{") throw new Error(text.slice(0, 120));
+    const f = JSON.parse(text).features[0];
+    const coords = f.geometry.coordinates.map(c => [c[1], c[0]]);
+    setTrack(coords, (via[0].label || "Depart").split(",")[0] + " - " + (via[via.length - 1].label || "Arrivee").split(",")[0],
+      +f.properties["track-length"], +f.properties["filtered ascend"], +f.properties["total-time"]);
+    msg("");
+  } catch (e) {
+    if (id === routeReq) msg("Itinéraire impossible : " + (e.message || "réseau ?"), true);
+  }
+}
+
+function setTrack(coords, name, len, asc, secs, fit) {
+  track = coords;
+  trackName = name;
+  routeLayer?.remove();
+  routeLayer = L.polyline(coords, { color: getComputedStyle(document.documentElement).getPropertyValue("--route").trim() || "#0a7d4f", weight: 6, opacity: .85 }).addTo(map);
+  if (fit) map.fitBounds(routeLayer.getBounds(), { padding: [30, 30] });
+  if (!len) len = pathLength(coords);
+  let s = `<span><b>${(len / 1000).toFixed(1).replace(".", ",")}</b> km</span>`;
+  if (asc >= 0 && !isNaN(asc)) s += `<span>↗ <b>${Math.round(asc)}</b> m</span>`;
+  if (secs) s += `<span>≈ <b>${Math.floor(secs / 3600)}h${String(Math.round(secs / 60) % 60).padStart(2, "0")}</b></span>`;
+  $("#stats").innerHTML = s;
+  $("#send").disabled = coords.length < 2;
+}
+
+function clearTrack() {
+  track = []; routeLayer?.remove(); routeLayer = null;
+  $("#stats").innerHTML = ""; $("#send").disabled = true;
+}
+
+// ---------------- geometry ----------------
+function dist(a, b) {
+  const R = 6371000, r = Math.PI / 180;
+  const dl = (b[0] - a[0]) * r, dn = (b[1] - a[1]) * r;
+  const h = Math.sin(dl / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dn / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function pathLength(c) { let s = 0; for (let i = 1; i < c.length; i++) s += dist(c[i - 1], c[i]); return s; }
+
+// Douglas-Peucker, tolerance in metres (flat frame)
+function simplify(c, tol) {
+  if (c.length < 3) return c.slice();
+  const k = Math.cos(c[0][0] * Math.PI / 180) * 111320, ky = 110540;
+  const P = c.map(p => [p[1] * k, p[0] * ky]);
+  const keep = new Uint8Array(c.length); keep[0] = keep[c.length - 1] = 1;
+  const stack = [[0, c.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    let dmax = 0, idx = -1;
+    const [ax, ay] = P[a], [bx, by] = P[b], dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+    for (let i = a + 1; i < b; i++) {
+      let u = l2 ? ((P[i][0] - ax) * dx + (P[i][1] - ay) * dy) / l2 : 0;
+      u = Math.max(0, Math.min(1, u));
+      const d = Math.hypot(P[i][0] - ax - u * dx, P[i][1] - ay - u * dy);
+      if (d > dmax) { dmax = d; idx = i; }
+    }
+    if (idx >= 0 && dmax > tol) { keep[idx] = 1; stack.push([a, idx], [idx, b]); }
+  }
+  return c.filter((_, i) => keep[i]);
+}
+function fitToDevice(c) {
+  let out = simplify(c, 2), tol = 2;
+  while (out.length > MAX_POINTS) { tol *= 1.4; out = simplify(c, tol); }
+  return out;
+}
+
+// ---------------- GPX in/out ----------------
+$("#gpxIn").addEventListener("change", async e => {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  try {
+    const xml = new DOMParser().parseFromString(await f.text(), "application/xml");
+    let nodes = [...xml.getElementsByTagName("trkpt")];
+    if (!nodes.length) nodes = [...xml.getElementsByTagName("rtept")];
+    const c = nodes.map(n => [+n.getAttribute("lat"), +n.getAttribute("lon")]).filter(p => isFinite(p[0]) && isFinite(p[1]));
+    if (c.length < 2) throw new Error("aucun point de trace");
+    pts = [null, null]; loop = false; active = 0;
+    markers.forEach(m => m.remove()); markers = [];
+    renderPoints();
+    routeReq++;
+    const nm = xml.querySelector("trk > name, metadata > name, rte > name")?.textContent || f.name.replace(/\.gpx$/i, "");
+    setTrack(c, nm, 0, NaN, 0, true);
+    msg(`GPX chargé : ${c.length} points`);
+  } catch (err) { msg("GPX illisible : " + err.message, true); }
+});
+
+$("#gpxOut").addEventListener("click", () => {
+  if (track.length < 2) return msg("Pas d'itinéraire à enregistrer", true);
+  const esc = s => s.replace(/[<&>]/g, ch => ({ "<": "&lt;", "&": "&amp;", ">": "&gt;" }[ch]));
+  const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="VeloNav" xmlns="http://www.topografix.com/GPX/1/1">\n<trk><name>${esc(trackName)}</name><trkseg>\n` +
+    track.map(p => `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}"/>`).join("\n") + "\n</trkseg></trk></gpx>\n";
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([gpx], { type: "application/gpx+xml" }));
+  a.download = (trackName || "velonav").replace(/[^\w\- ]+/g, "_").slice(0, 40) + ".gpx";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+});
+
+// ---------------- Bluetooth upload ----------------
+function crc32(bytes, crc = 0) {
+  crc = ~crc >>> 0;
+  for (let i = 0; i < bytes.length; i++) {
+    crc ^= bytes[i];
+    for (let k = 0; k < 8; k++) crc = (crc >>> 1) ^ (0xEDB88320 & -(crc & 1));
+  }
+  return ~crc >>> 0;
+}
+
+async function writeRetry(ch, buf) {
+  for (let t = 0; ; t++) {
+    try { return await ch.writeValueWithResponse(buf); }
+    catch (e) { if (t >= 3 || e.name === "NetworkError" && !ch.service.device.gatt.connected) throw e; await new Promise(r => setTimeout(r, 150)); }
+  }
+}
+
+$("#send").addEventListener("click", async () => {
+  if (!navigator.bluetooth) {
+    return msg(/iPhone|iPad/.test(navigator.userAgent)
+      ? "Sur iPhone, ouvre cette page dans l'appli gratuite « Bluefy » (Safari n'a pas le Bluetooth web). Sinon : enregistre le GPX et utilise le mode Wi-Fi du boîtier."
+      : "Ce navigateur n'a pas le Bluetooth web : utilise Chrome. Sinon : enregistre le GPX et utilise le mode Wi-Fi du boîtier.", true);
+  }
+  const pts2 = fitToDevice(track);
+  const btn = $("#send"); btn.disabled = true;
+  const bar = $("#bar"), fill = bar.firstElementChild;
+  let dev;
+  try {
+    msg("Choisis « VeloNav » dans la liste…");
+    dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [SVC] }, { name: "VeloNav" }], optionalServices: [SVC] });
+    msg("Connexion…");
+    const gatt = await dev.gatt.connect();
+    const svc = await gatt.getPrimaryService(SVC);
+    const rx = await svc.getCharacteristic(RX);
+    const st = await svc.getCharacteristic(ST);
+    let devState = 0;
+    try {
+      await st.startNotifications();
+      st.addEventListener("characteristicvaluechanged", ev => { devState = ev.target.value.getUint8(0); });
+    } catch {}
+
+    // BEGIN
+    const name = new TextEncoder().encode((trackName || "Itineraire").normalize("NFD").replace(/[̀-ͯ]/g, "")).slice(0, 31);
+    const begin = new Uint8Array(4 + name.length);
+    begin[0] = 1; begin[1] = pts2.length & 255; begin[2] = pts2.length >> 8; begin[3] = name.length; begin.set(name, 4);
+    await writeRetry(rx, begin);
+
+    // DATA: try 20 points per packet (needs MTU >= 166), fall back to 2 (fits the 20-byte default)
+    let per = 20, crc = 0, i = 0;
+    bar.style.display = "block";
+    while (i < pts2.length) {
+      const k = Math.min(per, pts2.length - i);
+      const buf = new Uint8Array(3 + 8 * k), dv = new DataView(buf.buffer);
+      buf[0] = 2; dv.setUint16(1, i, true);
+      for (let j = 0; j < k; j++) {
+        dv.setInt32(3 + j * 8, Math.round(pts2[i + j][0] * 1e7), true);
+        dv.setInt32(7 + j * 8, Math.round(pts2[i + j][1] * 1e7), true);
+      }
+      try { await writeRetry(rx, buf); }
+      catch (e) { if (per > 2 && dev.gatt.connected) { per = 2; continue; } throw e; }
+      crc = crc32(buf.subarray(3), crc);
+      i += k;
+      fill.style.width = (100 * i / pts2.length) + "%";
+      msg(`Envoi… ${i}/${pts2.length} points`);
+    }
+    const end = new Uint8Array(5); end[0] = 3; new DataView(end.buffer).setUint32(1, crc, true);
+    await writeRetry(rx, end);
+    await new Promise(r => setTimeout(r, 400));
+    try { devState = (await st.readValue()).getUint8(0); } catch {}
+    if (devState === 3) throw new Error("le boîtier a refusé les données (contrôle CRC)");
+    msg(`✔ Itinéraire envoyé (${(pathLength(pts2) / 1000).toFixed(1).replace(".", ",")} km). Tu peux ranger le téléphone !`);
+  } catch (e) {
+    if (e.name === "NotFoundError") msg("Aucun boîtier choisi. Allume VeloNav (Bluetooth actif 5 min après l'allumage, ou appui court).", true);
+    else msg("Échec de l'envoi : " + (e.message || e), true);
+  } finally {
+    try { dev?.gatt.connected && dev.gatt.disconnect(); } catch {}
+    btn.disabled = track.length < 2;
+    setTimeout(() => { bar.style.display = "none"; fill.style.width = 0; }, 1500);
+  }
+});
+
+// ---------------- favourites ----------------
+function renderFavs() {
+  const favs = store.get("vn_favs", []);
+  const box = $("#favs"); box.innerHTML = "";
+  favs.forEach((f, n) => {
+    const b = document.createElement("button");
+    b.className = "chip"; b.textContent = "★ " + f.name;
+    b.title = "Utiliser (appui long : supprimer)";
+    let t;
+    b.addEventListener("pointerdown", () => { t = setTimeout(() => { t = null; if (confirm(`Supprimer le favori « ${f.name} » ?`)) { favs.splice(n, 1); store.set("vn_favs", favs); renderFavs(); } }, 700); });
+    b.addEventListener("pointerup", () => { if (t) { clearTimeout(t); setPoint(active, f.lat, f.lon, f.name, true); } });
+    b.addEventListener("pointerleave", () => clearTimeout(t));
+    box.appendChild(b);
+  });
+}
+$("#addFav").addEventListener("click", () => {
+  const p = pts[active];
+  if (!p) return msg("Place d'abord un point (le champ actif est entouré)", true);
+  const name = prompt("Nom du favori (ex. Maison, Travail)", p.label || "");
+  if (!name) return;
+  const favs = store.get("vn_favs", []);
+  favs.push({ name: name.slice(0, 24), lat: p.lat, lon: p.lon });
+  store.set("vn_favs", favs);
+  renderFavs();
+});
+
+// ---------------- misc controls ----------------
+function msg(t, err) { const m = $("#msg"); m.textContent = t; m.className = err ? "err" : ""; }
+$("#addVia").addEventListener("click", () => {
+  const at = loop ? pts.length : pts.length - 1;
+  pts.splice(at, 0, null); active = at; changed();
+});
+$("#loop").addEventListener("click", () => {
+  loop = !loop;
+  if (loop && pts.length > 1 && !pts[pts.length - 1]) pts.pop();
+  if (!loop && pts.length < 2) pts.push(null);
+  if (active >= pts.length) active = pts.length - 1;
+  changed();
+});
+$("#profile").addEventListener("change", () => { store.set("vn_profile", $("#profile").value); computeRoute(); });
+$("#profile").value = store.get("vn_profile", "trekking");
+$("#clear").addEventListener("click", () => { pts = [null, null]; loop = false; active = 0; routeReq++; clearTrack(); changed(); msg(""); });
+$("#grip").addEventListener("click", () => $("#panel").classList.toggle("min"));
+document.addEventListener("click", e => { if (!e.target.closest(".row")) document.querySelectorAll(".sugg").forEach(s => s.remove()); });
+
+renderPoints(); renderFavs(); markActive();
+if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+</script>
+</body>
+</html>
